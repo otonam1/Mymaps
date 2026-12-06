@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>my maps — Карта мира в символах</title>
+<style>
+  :root {
+    --bg: #0a0b0e;
+    --surface: rgba(17, 19, 25, 0.88);
+    --surface-inner: #0e1016;
+    --border: #1e222d;
+    --border-hover: #2f3545;
+    --text: #eceef4;
+    --muted: #82899c;
+    --yellow: #f4c95d;
+    --yellow-dim: rgba(244, 201, 93, 0.16);
+    --mint: #4ade80;
+    --mint-glow: rgba(74, 222, 128, 0.34);
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  body {
+    font-family: "JetBrains Mono", "SF Mono", "Fira Code", "Courier New", monospace;
+    background-color: var(--bg);
+    background-image: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(244, 201, 93, 0.06), transparent);
+    color: var(--text);
+    min-height: 100vh;
+    position: relative;
+    overflow-x: hidden;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  #ascii-bg {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 0;
+    opacity: 0.34;
+    pointer-events: none;
+  }
+
+  .wrap {
+    position: relative;
+    z-index: 1;
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 28px 24px 40px;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  /* Верхняя минималистичная навигация */
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 20px;
+  }
+
+  .mini-brand {
+    font-size: 13px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--muted);
+    text-decoration: none;
+  }
+
+  .mini-brand strong {
+    color: var(--yellow);
+    font-weight: 600;
+  }
+
+  nav {
+    display: flex;
+    gap: 24px;
+    font-size: 13px;
+  }
+
+  nav a {
+    color: var(--muted);
+    text-decoration: none;
+    transition: color 0.15s ease;
+  }
+
+  nav a:hover {
+    color: var(--text);
+  }
+
+  /* Центральная композиция в стиле Omarchy */
+  main {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    padding: 36px 0 44px;
+    gap: 36px;
+  }
+
+  .hero-block {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    max-width: 680px;
+  }
+
+  .logo-art {
+    font-size: clamp(7.5px, 1.55vw, 12.5px);
+    line-height: 1.12;
+    letter-spacing: 0.02em;
+    color: var(--text);
+    white-space: pre;
+    margin-bottom: 28px;
+    user-select: none;
+  }
+
+  .logo-art .accent-word {
+    color: var(--yellow);
+    text-shadow: 0 0 24px rgba(244, 201, 93, 0.22);
+  }
+
+  h1 {
+    font-size: clamp(20px, 2.8vw, 26px);
+    font-weight: 500;
+    color: var(--text);
+    letter-spacing: -0.01em;
+    margin-bottom: 12px;
+  }
+
+  .subtitle {
+    font-size: 14px;
+    color: var(--muted);
+    max-width: 540px;
+    margin-bottom: 28px;
+  }
+
+  .cta-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+
+  .btn-open {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 13px 26px;
+    background: var(--mint);
+    color: #07110a;
+    border: 1px solid var(--mint);
+    border-radius: 6px;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    text-decoration: none;
+    letter-spacing: 0.02em;
+    box-shadow: 0 0 24px var(--mint-glow), 0 4px 14px rgba(0, 0, 0, 0.4);
+    transition: transform 0.14s ease, box-shadow 0.18s ease, background 0.14s ease;
+  }
+
+  .btn-open:hover {
+    background: #6ee79a;
+    border-color: #6ee79a;
+    box-shadow: 0 0 34px rgba(74, 222, 128, 0.55), 0 6px 18px rgba(0, 0, 0, 0.45);
+    transform: translateY(-1px);
+  }
+
+  /* Витрина с фрагментом карты Казахстана */
+  .showcase {
+    width: 100%;
+    max-width: 680px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px 20px;
+    text-align: left;
+    backdrop-filter: blur(8px);
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+  }
+
+  .showcase-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 12px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--muted);
+    letter-spacing: 0.06em;
+  }
+
+  .dots {
+    display: flex;
+    gap: 6px;
+  }
+
+  .dots span {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #262b38;
+  }
+
+  .dots span:first-child {
+    background: var(--yellow);
+    opacity: 0.75;
+  }
+
+  .ascii-sample {
+    font-size: clamp(11.5px, 1.8vw, 13.5px);
+    line-height: 1.5;
+    color: #7c8aa6;
+    white-space: pre;
+    overflow-x: auto;
+    background: var(--surface-inner);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 16px 18px;
+    margin-bottom: 14px;
+  }
+
+  .ascii-sample .border-line {
+    color: rgba(244, 201, 93, 0.55);
+  }
+
+  .ascii-sample .country {
+    color: var(--yellow);
+    font-weight: 700;
+    background: var(--yellow-dim);
+    padding: 1px 4px;
+    border-radius: 3px;
+  }
+
+  .ascii-sample .city {
+    color: #ffd859;
+    font-weight: 600;
+  }
+
+  .showcase-bottom {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .coords {
+    display: flex;
+    gap: 18px;
+  }
+
+  .coords b {
+    color: var(--text);
+    font-weight: 500;
+  }
+
+  .layer-pill {
+    font-size: 11px;
+    color: var(--yellow);
+    border: 1px solid rgba(244, 201, 93, 0.28);
+    background: rgba(244, 201, 93, 0.06);
+    padding: 3px 9px;
+    border-radius: 999px;
+  }
+
+  footer {
+    padding-top: 20px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  @media (max-width: 640px) {
+    .logo-art {
+      font-size: 6.4px;
+    }
+    .showcase {
+      padding: 14px;
+    }
+    .coords {
+      gap: 12px;
+    }
+  }
+</style>
+</head>
+<body>
+  <canvas id="ascii-bg"></canvas>
+
+  <div class="wrap">
+    <header>
+      <a href="#" class="mini-brand">my <strong>maps</strong></a>
+      <nav>
+        <a href="map.html">Карта</a>
+      </nav>
+    </header>
+
+    <main>
+      <div class="hero-block">
+        <pre class="logo-art" aria-label="my maps">███╗   ███╗██╗   ██╗    <span class="accent-word">███╗   ███╗ █████╗ ██████╗ ███████╗</span>
+████╗ ████║╚██╗ ██╔╝    <span class="accent-word">████╗ ████║██╔══██╗██╔══██╗██╔════╝</span>
+██╔████╔██║ ╚████╔╝     <span class="accent-word">██╔████╔██║███████║██████╔╝███████╗</span>
+██║╚██╔╝██║  ╚██╔╝      <span class="accent-word">██║╚██╔╝██║██╔══██║██╔═══╝ ╚════██║</span>
+██║ ╚═╝ ██║   ██║       <span class="accent-word">██║ ╚═╝ ██║██║  ██║██║     ███████║</span>
+╚═╝     ╚═╝   ╚═╝       <span class="accent-word">╚═╝     ╚═╝╚═╝  ╚═╝╚═╝     ╚══════╝</span></pre>
+
+        <h1>Карта мира, регионов и городов в символах</h1>
+        <p class="subtitle">
+          Символьный рендер суши с жёлтыми границами областей и республик,
+          городами по уровням масштаба, личными флажками и плавным зумом.
+        </p>
+
+        <div class="cta-row">
+          <a href="map.html" class="btn-open">Открыть карту →</a>
+        </div>
+      </div>
+
+      <section class="showcase" id="preview">
+        <div class="showcase-top">
+          <div class="dots"><span></span><span></span><span></span></div>
+          <span>CENTRAL ASIA · PREVIEW</span>
+        </div>
+
+        <div class="ascii-sample">.:-=+*##*+=-:.   ..:-=+*#**#*+=-:..
+:-=+*###*+=-:   <span class="border-line">┄┄</span>:-=+*#  <span class="country">KAZAKHSTAN</span>  #=-:<span class="border-line">┄┄</span>
+:=+*##*+=-:.   .:=*##*  <span class="city">● Astana</span>  *#+=:.
+:-=+*+=-:.    .:-=+*#**##*+=-:....:-=+*
+  ..::..     .:-=+*#  <span class="city">● Almaty</span>  *+=-:.</div>
+
+        <div class="showcase-bottom">
+          <div class="coords">
+            <span>Lon <b id="lon">71.45°</b></span>
+            <span>Lat <b id="lat">51.17°</b></span>
+            <span>Zoom <b id="zoom">4.5x</b></span>
+          </div>
+          <span class="layer-pill">Жёлтые границы регионов</span>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <span>my maps</span>
+      <span>ASCII Cartography</span>
+    </footer>
+  </div>
+
+  <script>
+    const bgCanvas = document.getElementById('ascii-bg');
+    const bctx = bgCanvas.getContext('2d');
+    const chars = '.:-=+*#';
+
+    function drawBg() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      bgCanvas.width = Math.floor(w * dpr);
+      bgCanvas.height = Math.floor(h * dpr);
+
+      bctx.clearRect(0, 0, bgCanvas.width, bgCanvas.height);
+      const cw = 9 * dpr;
+      const ch = 14 * dpr;
+      const cols = Math.ceil(bgCanvas.width / cw);
+      const rows = Math.ceil(bgCanvas.height / ch);
+
+      bctx.font = `${Math.round(12 * dpr)}px "Courier New", monospace`;
+      bctx.textBaseline = 'top';
+
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const wave = Math.sin(c * 0.075) * Math.cos(r * 0.075);
+          if (wave > 0.28) {
+            const idx = Math.min(chars.length - 1, Math.floor((wave - 0.28) * 10));
+            bctx.fillStyle = 'rgba(138, 154, 184, 0.34)';
+            bctx.fillText(chars[idx], c * cw, r * ch);
+          } else {
+            bctx.fillStyle = 'rgba(30, 35, 48, 0.55)';
+            bctx.fillRect(c * cw + cw * 0.4, r * ch + ch * 0.4, Math.max(1, dpr), Math.max(1, dpr));
+          }
+        }
+      }
+    }
+
+    window.addEventListener('resize', drawBg);
+    drawBg();
+
+    const lonEl = document.getElementById('lon');
+    const latEl = document.getElementById('lat');
+    const zoomEl = document.getElementById('zoom');
+    let k = 0;
+
+    setInterval(() => {
+      k += 0.04;
+      lonEl.textContent = `${(71.45 + Math.sin(k) * 3.5).toFixed(2)}°`;
+      latEl.textContent = `${(51.17 + Math.cos(k * 0.8) * 2.4).toFixed(2)}°`;
+      zoomEl.textContent = `${(4.5 + Math.sin(k * 0.5) * 0.6).toFixed(1)}x`;
+    }, 150);
+  </script>
+</body>
+</html>

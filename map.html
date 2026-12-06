@@ -1,0 +1,1093 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ASCII World Map — Пиксельные флажки, регионы и города</title>
+<style>
+  :root {
+    --bg: #0b1017;
+    --text: #c9d1d9;
+    --accent: #00ff88;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; background: var(--bg); }
+  body { font-family: "Courier New", monospace; color: var(--text); display: flex; flex-direction: column; }
+
+  #map-container {
+    flex: 1; position: relative; overflow: hidden; cursor: grab;
+    background: radial-gradient(circle at 50% 45%, #101826 0%, #070a10 75%);
+  }
+  #map-container.dragging { cursor: grabbing; }
+
+  canvas { position: absolute; top: 0; left: 0; }
+  #map { z-index: 1; }
+  #overlay { z-index: 2; pointer-events: none; }
+
+  #crosshair {
+    position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px;
+    border: 2px solid var(--accent); border-radius: 50%;
+    pointer-events: none; box-shadow: 0 0 8px var(--accent);
+    display: none; z-index: 5;
+  }
+
+  #hud {
+    position: absolute; bottom: 10px; left: 10px; font-size: 12px;
+    color: #8b949e; background: rgba(12,17,24,.85); padding: 6px 10px;
+    border-radius: 6px; border: 1px solid #1f2733; pointer-events: none;
+    z-index: 10; white-space: pre;
+  }
+  #hud b { color: #5fd3a1; }
+
+  #toolbar { position: absolute; top: 10px; left: 10px; display: flex; flex-direction: column; gap: 8px; z-index: 10; }
+  .btn {
+    background: rgba(18,24,32,.9); border: 1px solid #27303d; color: var(--text);
+    padding: 8px 12px; border-radius: 6px; font-family: inherit; font-size: 13px;
+    cursor: pointer; transition: .15s; text-align: left; min-width: 150px;
+  }
+  .btn:hover { background: #1b2330; border-color: #3a4a5e; }
+  .btn.active { border-color: var(--accent); color: var(--accent); box-shadow: 0 0 10px rgba(0,255,136,.2); }
+
+  #flags-panel {
+    position: absolute; top: 10px; right: 10px; width: 230px; max-height: 70vh;
+    overflow-y: auto; background: rgba(18,24,32,.92); border: 1px solid #27303d;
+    border-radius: 8px; padding: 10px; z-index: 10; font-size: 12px; backdrop-filter: blur(4px);
+  }
+  #flags-panel h3 { font-size: 12px; color: #5fd3a1; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 1px; }
+  .flag-item { display: flex; justify-content: space-between; align-items: center; padding: 4px 6px; border-bottom: 1px solid #1f2733; gap: 6px; cursor: pointer; }
+  .flag-item:hover { background: rgba(255,255,255,0.04); }
+  .flag-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .flag-item button { background: none; border: none; color: #f07878; cursor: pointer; font-size: 14px; padding: 0 4px; }
+  .flag-item button:hover { color: #ff9b9b; }
+  #empty-flags { color: #6e7681; font-style: italic; }
+
+  #loading {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: var(--bg); color: #5fd3a1; font-size: 16px; z-index: 100; letter-spacing: 2px;
+  }
+  #loading.hidden { display: none; }
+</style>
+</head>
+<body>
+
+<div id="map-container">
+  <canvas id="map"></canvas>
+  <canvas id="overlay"></canvas>
+  <div id="crosshair"></div>
+  <div id="hud">Координаты: —</div>
+
+  <div id="toolbar">
+    <button class="btn" id="btn-flag">🚩 Поставить флажок</button>
+    <button class="btn" id="btn-zoom-in">➕ Приблизить</button>
+    <button class="btn" id="btn-zoom-out">➖ Отдалить</button>
+    <button class="btn" id="btn-reset">🌍 Сброс вида</button>
+  </div>
+
+  <div id="flags-panel">
+    <h3>Мои места (<span id="flags-count">0</span>)</h3>
+    <div id="flags-list"><div id="empty-flags">Пока пусто…</div></div>
+  </div>
+
+  <div id="loading">ЗАГРУЗКА КАРТЫ…</div>
+</div>
+
+<script>
+/* ============================================================
+   ASCII WORLD MAP v15 — Textured Pixel Pin Flags + Flutter & Insert
+   ============================================================ */
+
+const canvas = document.getElementById('map');
+const ctx = canvas.getContext('2d', { alpha: false });
+const overlay = document.getElementById('overlay');
+const octx = overlay.getContext('2d');
+const container = document.getElementById('map-container');
+const hud = document.getElementById('hud');
+const crosshair = document.getElementById('crosshair');
+const loadingEl = document.getElementById('loading');
+
+const mapCache = document.createElement('canvas');
+const cctx = mapCache.getContext('2d', { alpha: false });
+const cacheState = { valid: false, lon: 0, lat: 0, zoom: 0, baseScale: 0, width: 0, height: 0 };
+
+const maskCanvas = document.createElement('canvas');
+const mctx = maskCanvas.getContext('2d', { willReadFrequently: true });
+
+// ---------- Камера ----------
+const cam = { lon: 68, lat: 47, zoom: 4.5, baseScale: 5 };
+
+// ---------- Настройки ASCII ----------
+const FONT_SIZE = 12;
+const CELL_W = 7;
+const CELL_H = 12;
+const CHARS = '.:-=+*#';
+const LAND_LOW  = [90, 125, 165];
+const LAND_HIGH = [150, 190, 225];
+const SEA_DOT   = '#131b28';
+const SEA_BG    = '#0b1017';
+
+// ---------- Города мира: [Название, lon, lat, tier: 1 - столицы/крупнейшие, 2 - региональные] ----------
+const WORLD_CITIES = [
+  // Казахстан
+  ['Astana', 71.4491, 51.1694, 1],
+  ['Almaty', 76.8860, 43.2389, 1],
+  ['Shymkent', 69.5901, 42.3417, 1],
+  ['Karaganda', 73.1029, 49.8047, 2],
+  ['Aktobe', 57.2072, 50.2797, 2],
+  ['Atyrau', 51.9238, 47.0945, 2],
+  ['Pavlodar', 76.9666, 52.2873, 2],
+  ['Oskemen', 82.6149, 49.9488, 2],
+  ['Kostanay', 63.6246, 53.2144, 2],
+  ['Oral', 51.3658, 51.2333, 2],
+  ['Taraz', 71.3658, 42.9000, 2],
+  ['Kyzylorda', 65.4999, 44.8528, 2],
+
+  // Центральная Азия и соседние страны
+  ['Tashkent', 69.2401, 41.2995, 1],
+  ['Samarkand', 66.9597, 39.6542, 2],
+  ['Bishkek', 74.5698, 42.8746, 1],
+  ['Dushanbe', 68.7870, 38.5598, 1],
+  ['Ashgabat', 58.3261, 37.9601, 1],
+  ['Kabul', 69.2075, 34.5553, 1],
+  ['Islamabad', 73.0479, 33.6844, 1],
+  ['Karachi', 67.0011, 24.8607, 2],
+  ['Lahore', 74.3587, 31.5204, 2],
+  ['Tehran', 51.3890, 35.6892, 1],
+  ['Baku', 49.8671, 40.4093, 1],
+  ['Tbilisi', 44.8271, 41.7151, 1],
+  ['Yerevan', 44.5152, 40.1872, 1],
+
+  // Россия
+  ['Moscow', 37.6173, 55.7558, 1],
+  ['St. Petersburg', 30.3351, 59.9343, 1],
+  ['Novosibirsk', 82.9346, 55.0084, 1],
+  ['Yekaterinburg', 60.6057, 56.8389, 1],
+  ['Vladivostok', 131.8735, 43.1332, 1],
+  ['Kazan', 49.1064, 55.7961, 2],
+  ['Nizhny Novgorod', 44.0059, 56.2965, 2],
+  ['Samara', 50.1500, 53.1959, 2],
+  ['Ufa', 55.9721, 54.7388, 2],
+  ['Rostov-on-Don', 39.7233, 47.2357, 2],
+  ['Krasnoyarsk', 92.8672, 56.0153, 2],
+  ['Chelyabinsk', 61.4026, 55.1644, 2],
+  ['Perm', 56.2502, 58.0105, 2],
+  ['Volgograd', 44.5152, 48.7080, 2],
+  ['Irkutsk', 104.2964, 52.2870, 2],
+  ['Omsk', 73.3686, 54.9885, 2],
+  ['Tyumen', 65.5343, 57.1522, 2],
+  ['Orenburg', 55.0988, 51.7682, 2],
+  ['Barnaul', 83.7636, 53.3480, 2],
+  ['Tomsk', 84.9476, 56.4846, 2],
+
+  // Германия, Украина, Польша и Европа
+  ['Berlin', 13.4050, 52.5200, 1],
+  ['Munich', 11.5820, 48.1351, 1],
+  ['Hamburg', 9.9937, 53.5511, 1],
+  ['Frankfurt', 8.6821, 50.1109, 1],
+  ['Cologne', 6.9603, 50.9375, 2],
+  ['Stuttgart', 9.1829, 48.7758, 2],
+  ['Dusseldorf', 6.7735, 51.2277, 2],
+  ['Leipzig', 12.3731, 51.3397, 2],
+  ['Dresden', 13.7373, 51.0504, 2],
+  ['Kyiv', 30.5234, 50.4501, 1],
+  ['Kharkiv', 36.2304, 49.9935, 1],
+  ['Odesa', 30.7233, 46.4825, 1],
+  ['Lviv', 24.0297, 49.8397, 1],
+  ['Dnipro', 35.0462, 48.4647, 1],
+  ['Warsaw', 21.0122, 52.2297, 1],
+  ['Krakow', 19.9450, 50.0647, 1],
+  ['Wroclaw', 17.0385, 51.1079, 1],
+  ['Gdansk', 18.6466, 54.3520, 1],
+  ['Poznan', 16.9252, 52.4064, 2],
+  ['Lodz', 19.4560, 51.7592, 2],
+  ['Minsk', 27.5615, 53.9045, 1],
+  ['London', -0.1276, 51.5072, 1],
+  ['Paris', 2.3522, 48.8566, 1],
+  ['Madrid', -3.7038, 40.4168, 1],
+  ['Rome', 12.4964, 41.9028, 1],
+  ['Vienna', 16.3738, 48.2082, 1],
+  ['Prague', 14.4378, 50.0755, 1],
+  ['Budapest', 19.0402, 47.4979, 1],
+  ['Bucharest', 26.1025, 44.4268, 1],
+  ['Stockholm', 18.0686, 59.3293, 1],
+  ['Oslo', 10.7522, 59.9139, 1],
+  ['Helsinki', 24.9384, 60.1699, 1],
+  ['Copenhagen', 12.5683, 55.6761, 1],
+  ['Amsterdam', 4.9041, 52.3676, 1],
+  ['Brussels', 4.3517, 50.8503, 1],
+  ['Lisbon', -9.1393, 38.7223, 1],
+  ['Athens', 23.7275, 37.9838, 1],
+  ['Dublin', -6.2603, 53.3498, 1],
+  ['Bern', 7.4474, 46.9480, 1],
+  ['Belgrade', 20.4489, 44.7866, 1],
+  ['Sofia', 23.3219, 42.6977, 1],
+  ['Riga', 24.1052, 56.9496, 1],
+  ['Vilnius', 25.2797, 54.6872, 1],
+  ['Tallinn', 24.7536, 59.4370, 1],
+
+  // Северная Америка (США, Канада, Мексика)
+  ['Washington, D.C.', -77.0369, 38.9072, 1],
+  ['Ottawa', -75.6972, 45.4215, 1],
+  ['New York', -74.0060, 40.7128, 1],
+  ['Los Angeles', -118.2437, 34.0522, 1],
+  ['Chicago', -87.6298, 41.8781, 1],
+  ['Toronto', -79.3832, 43.6532, 1],
+  ['Vancouver', -123.1207, 49.2827, 1],
+  ['Houston', -95.3698, 29.7604, 2],
+  ['Dallas', -96.7970, 32.7767, 2],
+  ['Miami', -80.1918, 25.7617, 2],
+  ['Atlanta', -84.3880, 33.7490, 2],
+  ['Boston', -71.0589, 42.3601, 2],
+  ['Philadelphia', -75.1652, 39.9526, 2],
+  ['Detroit', -83.0458, 42.3314, 2],
+  ['Minneapolis', -93.2650, 44.9778, 2],
+  ['New Orleans', -90.0715, 29.9511, 2],
+  ['Denver', -104.9903, 39.7392, 2],
+  ['Phoenix', -112.0740, 33.4484, 2],
+  ['San Francisco', -122.4194, 37.7749, 2],
+  ['San Diego', -117.1611, 32.7157, 2],
+  ['Seattle', -122.3321, 47.6062, 2],
+  ['Montreal', -73.5673, 45.5017, 2],
+  ['Quebec City', -71.2080, 46.8139, 2],
+  ['Calgary', -114.0719, 51.0447, 2],
+  ['Edmonton', -113.4909, 53.5461, 2],
+  ['Halifax', -63.5752, 44.6488, 2],
+  ['Mexico City', -99.1332, 19.4326, 1],
+
+  // Азия, Ближний Восток, Африка, Южная Америка и Океания
+  ['Tokyo', 139.6917, 35.6895, 1],
+  ['Osaka', 135.5023, 34.6937, 2],
+  ['Seoul', 126.9780, 37.5665, 1],
+  ['Beijing', 116.4074, 39.9042, 1],
+  ['Shanghai', 121.4737, 31.2304, 1],
+  ['Urumqi', 87.6168, 43.8256, 2],
+  ['New Delhi', 77.2090, 28.6139, 1],
+  ['Mumbai', 72.8777, 19.0760, 1],
+  ['Bengaluru', 77.5946, 12.9716, 2],
+  ['Kolkata', 88.3639, 22.5726, 2],
+  ['Bangkok', 100.5018, 13.7563, 1],
+  ['Hanoi', 105.8342, 21.0278, 1],
+  ['Jakarta', 106.8456, -6.2088, 1],
+  ['Singapore', 103.8198, 1.3521, 1],
+  ['Ankara', 32.8597, 39.9334, 1],
+  ['Istanbul', 28.9784, 41.0082, 1],
+  ['Riyadh', 46.6753, 24.7136, 1],
+  ['Cairo', 31.2357, 30.0444, 1],
+  ['Johannesburg', 28.0473, -26.2041, 1],
+  ['Cape Town', 18.4241, -33.9249, 1],
+  ['Brasilia', -47.8825, -15.7942, 1],
+  ['Sao Paulo', -46.6333, -23.5505, 1],
+  ['Buenos Aires', -58.3816, -34.6037, 1],
+  ['Santiago', -70.6693, -33.4489, 1],
+  ['Bogota', -74.0721, 4.7110, 1],
+  ['Lima', -77.0428, -12.0464, 1],
+  ['Canberra', 149.1300, -35.2809, 1],
+  ['Sydney', 151.2093, -33.8688, 1],
+  ['Melbourne', 144.9631, -37.8136, 2],
+  ['Auckland', 174.7633, -36.8485, 1]
+];
+
+// ---------- Атлас символов ASCII ----------
+const glyphAtlas = document.createElement('canvas');
+const gctx = glyphAtlas.getContext('2d');
+let atlasDpr = 1;
+
+function buildGlyphAtlas(dpr) {
+  atlasDpr = dpr;
+  const cw = Math.ceil(CELL_W * dpr);
+  const ch = Math.ceil(CELL_H * dpr);
+  glyphAtlas.width = cw * CHARS.length;
+  glyphAtlas.height = ch;
+  gctx.clearRect(0, 0, glyphAtlas.width, glyphAtlas.height);
+  gctx.font = `${Math.round(FONT_SIZE * dpr)}px "Courier New", monospace`;
+  gctx.textBaseline = 'top';
+
+  for (let i = 0; i < CHARS.length; i++) {
+    const t = i / (CHARS.length - 1);
+    const r = (LAND_LOW[0] + (LAND_HIGH[0] - LAND_LOW[0]) * t) | 0;
+    const g = (LAND_LOW[1] + (LAND_HIGH[1] - LAND_LOW[1]) * t) | 0;
+    const b = (LAND_LOW[2] + (LAND_HIGH[2] - LAND_LOW[2]) * t) | 0;
+    gctx.fillStyle = `rgb(${r},${g},${b})`;
+    gctx.fillText(CHARS[i], i * cw, 0);
+  }
+}
+
+// ---------- Данные ----------
+let countries = [];
+let regions = [];
+let flags = JSON.parse(localStorage.getItem('ascii_map_flags') || '[]').map(f => ({
+  ...f,
+  createdAt: -10000
+}));
+
+async function loadGeo(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+
+async function loadData() {
+  const countryGeo = await loadGeo(
+    'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_110m_admin_0_countries.geojson'
+  );
+  countries = processCountries(countryGeo);
+
+  try {
+    const admin1Geo = await loadGeo(
+      'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_admin_1_states_provinces.geojson'
+    );
+    regions = processRegions(admin1Geo);
+  } catch (e) {
+    console.warn('Не удалось загрузить регионы:', e);
+    regions = [];
+  }
+}
+
+function simplifyRing(ring, maxPts = 160) {
+  if (ring.length <= maxPts) return ring;
+  const step = Math.ceil(ring.length / maxPts);
+  const out = [];
+  for (let i = 0; i < ring.length; i += step) out.push(ring[i]);
+  out.push(ring[ring.length - 1]);
+  return out;
+}
+
+function processCountries(geo) {
+  const out = [];
+  for (const f of geo.features) {
+    const name = (f.properties && (f.properties.NAME || f.properties.name || f.properties.ADMIN)) || '???';
+    const geom = f.geometry;
+    if (!geom) continue;
+    let polys = geom.type === 'Polygon' ? [geom.coordinates] : (geom.type === 'MultiPolygon' ? geom.coordinates : []);
+    for (const poly of polys) {
+      const rawRing = poly[0];
+      if (!rawRing || rawRing.length < 3) continue;
+      const ring = simplifyRing(rawRing, 220);
+      let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+      for (const [x, y] of ring) {
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+      }
+      out.push({ name, ring, bbox: [minX, minY, maxX, maxY], area: (maxX - minX) * (maxY - minY) });
+    }
+  }
+  return out;
+}
+
+function processRegions(geo) {
+  const out = [];
+  for (const f of geo.features) {
+    const p = f.properties;
+    if (!p) continue;
+    const name = String(p.name || p.name_en || p.gn_name || p.NAME || p.woe_name || '').trim();
+    if (!name) continue;
+    const countryName = String(p.admin || p.ADMIN || p.geonunit || '').trim();
+    const geom = f.geometry;
+    if (!geom) continue;
+    let polys = geom.type === 'Polygon' ? [geom.coordinates] : (geom.type === 'MultiPolygon' ? geom.coordinates : []);
+    for (const poly of polys) {
+      const rawRing = poly[0];
+      if (!rawRing || rawRing.length < 3) continue;
+      const ring = simplifyRing(rawRing, 120);
+      let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+      for (const [x, y] of ring) {
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+      }
+      out.push({
+        name,
+        ring,
+        bbox: [minX, minY, maxX, maxY],
+        area: (maxX - minX) * (maxY - minY),
+        countryName
+      });
+    }
+  }
+  return out;
+}
+
+// ---------- Проекции ----------
+function lonLatToPx(lon, lat) {
+  const s = cam.baseScale * cam.zoom;
+  return [(lon - cam.lon) * s + canvas.width / 2, (cam.lat - lat) * s + canvas.height / 2];
+}
+function pxToLonLat(px, py) {
+  const s = cam.baseScale * cam.zoom;
+  return [(px - canvas.width / 2) / s + cam.lon, cam.lat - (py - canvas.height / 2) / s];
+}
+
+// ---------- Планировщик кадров с кэшем и анимацией фактурных пиксельных флажков ----------
+let needsMapRebuild = true;
+let needsOverlayRender = true;
+let allowCachedTransform = false;
+let rafId = null;
+let rebuildTimer = null;
+
+function scheduleRender(deferMapRebuild = false) {
+  needsOverlayRender = true;
+  if (!deferMapRebuild) {
+    needsMapRebuild = true;
+    allowCachedTransform = false;
+    clearTimeout(rebuildTimer);
+  } else {
+    allowCachedTransform = true;
+    clearTimeout(rebuildTimer);
+    rebuildTimer = setTimeout(() => {
+      needsMapRebuild = true;
+      allowCachedTransform = false;
+      startRaf();
+    }, 95);
+  }
+  startRaf();
+}
+
+function startRaf() {
+  if (rafId) return;
+  rafId = requestAnimationFrame(() => {
+    rafId = null;
+    if (needsMapRebuild) {
+      needsMapRebuild = false;
+      rebuildMapCache();
+      blitCachedMap();
+    } else if (allowCachedTransform && cacheState.valid) {
+      blitCachedMap();
+    }
+    if (needsOverlayRender) {
+      needsOverlayRender = false;
+      renderOverlay();
+    }
+    if (flags.length > 0) {
+      needsOverlayRender = true;
+      startRaf();
+    }
+  });
+}
+
+function blitCachedMap() {
+  const W = canvas.width, H = canvas.height;
+  ctx.fillStyle = SEA_BG;
+  ctx.fillRect(0, 0, W, H);
+  if (!cacheState.valid) return;
+
+  const s = cam.baseScale * cam.zoom;
+  const cachedS = cacheState.baseScale * cacheState.zoom;
+  const ratio = cachedS > 0 ? (s / cachedS) : 1;
+
+  const cx = W / 2 + (cacheState.lon - cam.lon) * s;
+  const cy = H / 2 - (cacheState.lat - cam.lat) * s;
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(ratio, ratio);
+  ctx.drawImage(mapCache, -cacheState.width / 2, -cacheState.height / 2);
+  ctx.restore();
+}
+
+// ---------- Пересборка кэша ASCII-суши ----------
+function rebuildMapCache() {
+  const W = canvas.width, H = canvas.height;
+  if (mapCache.width !== W || mapCache.height !== H) {
+    mapCache.width = W;
+    mapCache.height = H;
+  }
+
+  const s = cam.baseScale * cam.zoom;
+  const cw = Math.ceil(CELL_W * atlasDpr);
+  const ch = Math.ceil(CELL_H * atlasDpr);
+  const cols = Math.ceil(W / cw);
+  const rows = Math.ceil(H / ch);
+
+  const [lon1, lat1] = pxToLonLat(0, 0);
+  const [lon2, lat2] = pxToLonLat(W, H);
+  const minLon = Math.min(lon1, lon2), maxLon = Math.max(lon1, lon2);
+  const minLat = Math.min(lat1, lat2), maxLat = Math.max(lat1, lat2);
+
+  if (maskCanvas.width !== cols || maskCanvas.height !== rows) {
+    maskCanvas.width = cols;
+    maskCanvas.height = rows;
+  }
+  mctx.fillStyle = '#000';
+  mctx.fillRect(0, 0, cols, rows);
+
+  const scaleX = s / cw;
+  const scaleY = s / ch;
+  const offX = (W / 2) / cw - cam.lon * scaleX;
+  const offY = (H / 2) / ch + cam.lat * scaleY;
+
+  mctx.fillStyle = '#fff';
+  mctx.beginPath();
+  const ptStep = cam.zoom < 1.5 ? 2 : 1;
+
+  for (let i = 0; i < countries.length; i++) {
+    const poly = countries[i];
+    const [bminX, bminY, bmaxX, bmaxY] = poly.bbox;
+    if (bmaxX < minLon || bminX > maxLon || bmaxY < minLat || bminY > maxLat) continue;
+
+    const ring = poly.ring;
+    mctx.moveTo(ring[0][0] * scaleX + offX, -ring[0][1] * scaleY + offY);
+    for (let j = ptStep; j < ring.length; j += ptStep) {
+      mctx.lineTo(ring[j][0] * scaleX + offX, -ring[j][1] * scaleY + offY);
+    }
+    mctx.closePath();
+  }
+  mctx.fill();
+
+  const imgData = mctx.getImageData(0, 0, cols, rows).data;
+
+  cctx.fillStyle = SEA_BG;
+  cctx.fillRect(0, 0, W, H);
+
+  cctx.fillStyle = SEA_DOT;
+  const dotSize = Math.max(1, Math.round(atlasDpr));
+  const halfCw = (cw >> 1);
+  const halfCh = (ch >> 1);
+
+  for (let r = 0; r < rows; r++) {
+    const rowOffset = r * cols;
+    const py = r * ch;
+    for (let c = 0; c < cols; c++) {
+      const idx = (rowOffset + c) << 2;
+      if (imgData[idx] > 127) {
+        const isEdge =
+          r === 0 || r === rows - 1 || c === 0 || c === cols - 1 ||
+          imgData[((rowOffset - cols + c) << 2)] <= 127 ||
+          imgData[((rowOffset + cols + c) << 2)] <= 127 ||
+          imgData[((rowOffset + c - 1) << 2)] <= 127 ||
+          imgData[((rowOffset + c + 1) << 2)] <= 127;
+
+        const charIdx = isEdge
+          ? ((r + c) & 1)
+          : (2 + ((((r * 73 + c * 137) ^ (r >> 1)) & 7) % (CHARS.length - 2)));
+
+        cctx.drawImage(glyphAtlas, charIdx * cw, 0, cw, ch, c * cw, py, cw, ch);
+      } else {
+        cctx.fillRect(c * cw + halfCw, py + halfCh, dotSize, dotSize);
+      }
+    }
+  }
+
+  cacheState.valid = true;
+  cacheState.lon = cam.lon;
+  cacheState.lat = cam.lat;
+  cacheState.zoom = cam.zoom;
+  cacheState.baseScale = cam.baseScale;
+  cacheState.width = W;
+  cacheState.height = H;
+}
+
+// ---------- Фактурный пиксельный флажок (по мотивам референса) + анимация вставления и развевания ----------
+function drawTexturedPixelFlag(px, py, label, now, idx, createdAt) {
+  const age = Math.max(0, (now - (createdAt || 0)) / 1000);
+
+  // Анимация вставления: полёт сверху вниз с упругой посадкой в точку карты
+  const insertDur = 0.5;
+  const tInsert = Math.min(1, age / insertDur);
+  const dropDrop = (1 - Math.min(1, tInsert * 1.18)) * (-28 * atlasDpr);
+  const bounceY = tInsert < 1
+    ? Math.sin(tInsert * Math.PI * 2) * (1 - tInsert) * 2.4 * atlasDpr
+    : 0;
+
+  // Раскрытие полотнища после втыкания
+  const clothDeploy = Math.max(0, Math.min(1, (age - 0.14) / 0.25));
+  // Постоянное волнообразное развевание на ветру
+  const wavePhase = now * 0.0075 + idx * 1.3;
+
+  // Размер одного «пикселя» флажка (чёткая сетка без мыла)
+  const pSize = Math.max(2, Math.round(1.9 * atlasDpr));
+  const baseX = Math.round(px);
+  const baseY = Math.round(py + dropDrop + bounceY);
+
+  // Кольцо касания при вставлении
+  if (age < 0.6) {
+    const rp = age / 0.6;
+    octx.save();
+    octx.strokeStyle = `rgba(229, 57, 53, ${(1 - rp) * 0.65})`;
+    octx.lineWidth = Math.max(1, 1.3 * atlasDpr);
+    octx.beginPath();
+    octx.ellipse(px, py, (3 + rp * 11) * atlasDpr, (1.8 + rp * 6) * atlasDpr, 0, 0, Math.PI * 2);
+    octx.stroke();
+    octx.restore();
+  }
+
+  octx.save();
+  octx.imageSmoothingEnabled = false;
+
+  function drawPx(gx, gy, color) {
+    octx.fillStyle = color;
+    octx.fillRect(
+      baseX + Math.round(gx * pSize),
+      baseY + Math.round(gy * pSize),
+      pSize,
+      pSize
+    );
+  }
+
+  // Палитра в духе референса: тёмно-бордовый/коричневый контур, фактурное основание, насыщенный красный + блики/тени
+  const C_OUTLINE = '#3b1518';
+  const C_POLE_DARK = '#2a2d34';
+  const C_POLE_LIGHT = '#4c525e';
+  const C_BASE_DARK = '#6b321d';
+  const C_BASE_MID = '#c67836';
+  const C_BASE_LIGHT = '#e39b52';
+  const C_RED_DARK = '#9e131e';
+  const C_RED_MAIN = '#e5242b';
+  const C_RED_BRIGHT = '#ff4b4b';
+  const C_RED_HILITE = '#ff9c7a';
+
+  // 1. Фактурное основание-кочка снизу (gx от -4 до +4, gy от -2 до 0)
+  const baseRows = [
+    '  .ooo.  ',
+    ' .o+o+o. ',
+    '.o+.-.+o.',
+    '#########',
+    '#########',
+  ];
+  // Рисуем кочку высотой 3 пикселя над поверхностью (gy = -2, -1, 0) и тёмный низ
+  for (let gx = -3; gx <= 3; gx++) {
+    drawPx(gx, 0, C_OUTLINE);
+  }
+  drawPx(-4, -1, C_OUTLINE);
+  drawPx(4, -1, C_OUTLINE);
+  drawPx(-3, -2, C_OUTLINE);
+  drawPx(3, -2, C_OUTLINE);
+  drawPx(-2, -3, C_OUTLINE);
+  drawPx(2, -3, C_OUTLINE);
+
+  // Заливка основания
+  for (let gx = -2; gx <= 2; gx++) {
+    drawPx(gx, -2, gx === -1 ? C_BASE_LIGHT : C_BASE_MID);
+    drawPx(gx, -1, gx === 1 ? C_BASE_DARK : C_BASE_MID);
+  }
+  drawPx(-3, -1, C_BASE_MID);
+  drawPx(3, -1, C_BASE_DARK);
+  // Текстурные точки/ямки на основании
+  drawPx(-1, -1, C_BASE_LIGHT);
+  drawPx(1, -1, C_BASE_DARK);
+  drawPx(0, -2, C_BASE_MID);
+
+  // 2. Тёмное древко (gx = 0, gy от -11 до -3)
+  for (let gy = -11; gy <= -3; gy++) {
+    drawPx(0, gy, C_POLE_DARK);
+  }
+
+  // 3. Развевающееся красное полотнище флага (gx от 1 до ~9, gy от -13 до -6)
+  if (clothDeploy > 0.05) {
+    const maxCols = Math.max(1, Math.round(8 * clothDeploy));
+    for (let gx = 1; gx <= maxCols; gx++) {
+      // Волна по X и во времени
+      const wave = Math.round(Math.sin(wavePhase - gx * 0.65) * 1.15);
+      const topY = -13 + (gx === 1 ? 0 : (gx >= 6 ? -1 : 0)) + wave;
+      const botY = -6 + (gx === 1 ? 0 : (gx >= 5 ? 1 : 0)) + wave;
+
+      // Верхний и нижний контур полотнища
+      drawPx(gx, topY - 1, C_OUTLINE);
+      drawPx(gx, botY + 1, C_OUTLINE);
+      if (gx === maxCols) {
+        for (let y = topY; y <= botY; y++) {
+          drawPx(gx + 1, y, C_OUTLINE);
+        }
+      }
+
+      // Тело флага с фактурными бликами и тенью
+      for (let y = topY; y <= botY; y++) {
+        let col = C_RED_MAIN;
+        if (y === topY) {
+          col = (gx >= 2 && gx <= 4) ? C_RED_HILITE : C_RED_BRIGHT;
+        } else if (y === topY + 1 && gx >= 2 && gx <= 3) {
+          col = C_RED_HILITE;
+        } else if (y === topY + 2 && gx >= 5 && gx <= 7) {
+          col = C_RED_HILITE;
+        } else if (y >= botY - 1) {
+          col = C_RED_DARK;
+        } else if (gx === 1 || gx === 2) {
+          col = C_RED_BRIGHT;
+        }
+        drawPx(gx, y, col);
+      }
+    }
+  }
+
+  octx.restore();
+
+  // Подпись рядом с флажком
+  const flagFont = Math.round(11 * atlasDpr);
+  const labelAlpha = Math.min(1, Math.max(0, (age - 0.1) / 0.25));
+  octx.save();
+  octx.globalAlpha = labelAlpha;
+  octx.font = `bold ${flagFont}px "Courier New", monospace`;
+  octx.textAlign = 'left';
+  octx.textBaseline = 'middle';
+  const textX = baseX + 11 * pSize;
+  const textY = baseY - 9 * pSize;
+  octx.strokeStyle = 'rgba(7, 10, 16, 0.95)';
+  octx.lineWidth = 3 * atlasDpr;
+  octx.strokeText(label, textX, textY);
+  octx.fillStyle = '#ff7b86';
+  octx.fillText(label, textX, textY);
+  octx.restore();
+}
+
+// ---------- Оверлей: жёлтые границы всех территорий, города, области/республики, страны, пиксельные флажки ----------
+function renderOverlay() {
+  const W = overlay.width, H = overlay.height;
+  octx.clearRect(0, 0, W, H);
+
+  const now = performance.now();
+  const s = cam.baseScale * cam.zoom;
+  const [lon1, lat1] = pxToLonLat(0, 0);
+  const [lon2, lat2] = pxToLonLat(W, H);
+  const minLon = Math.min(lon1, lon2), maxLon = Math.max(lon1, lon2);
+  const minLat = Math.min(lat1, lat2), maxLat = Math.max(lat1, lat2);
+
+  // 1. Жёлтая обводка областей, республик и провинций по всему миру
+  if (regions.length > 0 && cam.zoom >= 1.0) {
+    octx.strokeStyle = 'rgba(255, 224, 115, 0.72)';
+    octx.lineWidth = Math.max(1, 1.2 * atlasDpr);
+    octx.setLineDash([3, 3]);
+    octx.beginPath();
+
+    const step = cam.zoom < 2.5 ? 2 : 1;
+    for (let i = 0; i < regions.length; i++) {
+      const reg = regions[i];
+      const [bminX, bminY, bmaxX, bmaxY] = reg.bbox;
+      if (bmaxX < minLon || bminX > maxLon || bmaxY < minLat || bminY > maxLat) continue;
+
+      const ring = reg.ring;
+      const [x0, y0] = lonLatToPx(ring[0][0], ring[0][1]);
+      octx.moveTo(x0, y0);
+      for (let j = step; j < ring.length; j += step) {
+        const [px, py] = lonLatToPx(ring[j][0], ring[j][1]);
+        octx.lineTo(px, py);
+      }
+    }
+    octx.stroke();
+    octx.setLineDash([]);
+  }
+
+  // Жёлтая обводка контуров стран при приближении
+  if (countries.length > 0 && cam.zoom >= 1.5) {
+    octx.strokeStyle = 'rgba(255, 214, 90, 0.45)';
+    octx.lineWidth = Math.max(1, 1.1 * atlasDpr);
+    octx.beginPath();
+    const step = cam.zoom < 3 ? 2 : 1;
+    for (let i = 0; i < countries.length; i++) {
+      const poly = countries[i];
+      const [bminX, bminY, bmaxX, bmaxY] = poly.bbox;
+      if (bmaxX < minLon || bminX > maxLon || bmaxY < minLat || bminY > maxLat) continue;
+      const ring = poly.ring;
+      const [x0, y0] = lonLatToPx(ring[0][0], ring[0][1]);
+      octx.moveTo(x0, y0);
+      for (let j = step; j < ring.length; j += step) {
+        const [px, py] = lonLatToPx(ring[j][0], ring[j][1]);
+        octx.lineTo(px, py);
+      }
+      octx.closePath();
+    }
+    octx.stroke();
+  }
+
+  const placed = [];
+  function tryPlaceLabel(x, y, w, h, padX = 4, padY = 2) {
+    const halfW = w / 2 + padX;
+    const halfH = h / 2 + padY;
+    for (let i = 0; i < placed.length; i++) {
+      const p = placed[i];
+      if (Math.abs(x - p.x) < halfW + p.halfW && Math.abs(y - p.y) < halfH + p.halfH) {
+        return false;
+      }
+    }
+    placed.push({ x, y, halfW, halfH });
+    return true;
+  }
+
+  // 2. СТРАНЫ
+  const countryFontSize = Math.round(Math.max(11, Math.min(19, (11 + cam.zoom * 1.1) * atlasDpr)));
+  octx.font = `bold ${countryFontSize}px "Courier New", monospace`;
+  octx.textAlign = 'center';
+  octx.textBaseline = 'middle';
+
+  const bestPolyByCountry = new Map();
+  for (let i = 0; i < countries.length; i++) {
+    const poly = countries[i];
+    const prev = bestPolyByCountry.get(poly.name);
+    if (!prev || poly.area > prev.area) bestPolyByCountry.set(poly.name, poly);
+  }
+
+  const countryLabels = [];
+  for (const poly of bestPolyByCountry.values()) {
+    const [bminX, bminY, bmaxX, bmaxY] = poly.bbox;
+    const cxLon = (bminX + bmaxX) / 2, cyLat = (bminY + bmaxY) / 2;
+    if (cxLon < minLon || cxLon > maxLon || cyLat < minLat || cyLat > maxLat) continue;
+    const wPx = (bmaxX - bminX) * s, hPx = (bmaxY - bminY) * s;
+    const threshold = (42 * atlasDpr) / Math.max(0.65, cam.zoom * 0.65);
+    if (wPx < threshold || hPx < threshold * 0.35) continue;
+    const [px, py] = lonLatToPx(cxLon, cyLat);
+    countryLabels.push({ name: poly.name.toUpperCase(), x: px, y: py, w: wPx });
+  }
+  countryLabels.sort((a, b) => b.w - a.w);
+
+  for (const L of countryLabels) {
+    const textW = octx.measureText(L.name).width;
+    if (!tryPlaceLabel(L.x, L.y, textW + 8, countryFontSize + 4, 5, 3)) continue;
+
+    octx.fillStyle = 'rgba(8, 12, 18, 0.88)';
+    roundRect(octx, L.x - textW / 2 - 5, L.y - countryFontSize / 2 - 2, textW + 10, countryFontSize + 4, 3);
+    octx.fill();
+    octx.strokeStyle = 'rgba(255, 217, 102, 0.78)';
+    octx.lineWidth = 1;
+    octx.stroke();
+
+    octx.lineWidth = 3;
+    octx.strokeStyle = 'rgba(0, 0, 0, 0.96)';
+    octx.strokeText(L.name, L.x, L.y);
+    octx.fillStyle = '#ffe07d';
+    octx.fillText(L.name, L.x, L.y);
+  }
+
+  // 3. ГОРОДА
+  if (cam.zoom >= 1.15) {
+    const cityFontSize = Math.round(Math.max(10.5, Math.min(14, (10 + cam.zoom * 0.45) * atlasDpr)));
+    octx.font = `bold ${cityFontSize}px "Courier New", monospace`;
+    octx.textAlign = 'left';
+    octx.textBaseline = 'middle';
+
+    for (let i = 0; i < WORLD_CITIES.length; i++) {
+      const [cityName, lon, lat, tier] = WORLD_CITIES[i];
+      if (tier === 2 && cam.zoom < 1.85) continue;
+      if (lon < minLon || lon > maxLon || lat < minLat || lat > maxLat) continue;
+
+      const [px, py] = lonLatToPx(lon, lat);
+      const textW = octx.measureText(cityName).width;
+      const offsetX = 7 * atlasDpr;
+
+      if (!tryPlaceLabel(px + offsetX + textW / 2, py, textW + offsetX + 2, cityFontSize, 2, 1)) continue;
+
+      octx.fillStyle = '#ffd426';
+      octx.beginPath();
+      octx.arc(px, py, (tier === 1 ? 3.2 : 2.3) * atlasDpr, 0, Math.PI * 2);
+      octx.fill();
+      octx.lineWidth = 1.5;
+      octx.strokeStyle = 'rgba(0, 0, 0, 0.95)';
+      octx.stroke();
+
+      octx.lineWidth = 3;
+      octx.strokeStyle = 'rgba(5, 8, 13, 0.96)';
+      octx.strokeText(cityName, px + offsetX, py);
+      octx.fillStyle = tier === 1 ? '#ffd83b' : '#ecc438';
+      octx.fillText(cityName, px + offsetX, py);
+    }
+  }
+
+  // 4. ОБЛАСТИ / РЕСПУБЛИКИ / ШТАТЫ / ПРОВИНЦИИ
+  if (regions.length > 0 && cam.zoom >= 1.4) {
+    const regFontSize = Math.round(Math.max(9.5, Math.min(12.5, (8.2 + cam.zoom * 0.42) * atlasDpr)));
+    octx.font = `600 ${regFontSize}px "Courier New", monospace`;
+    octx.textAlign = 'center';
+    octx.textBaseline = 'middle';
+
+    const sortedRegions = regions.slice().sort((a, b) => b.area - a.area);
+    for (let i = 0; i < sortedRegions.length; i++) {
+      const reg = sortedRegions[i];
+      const [bminX, bminY, bmaxX, bmaxY] = reg.bbox;
+      const cxLon = (bminX + bmaxX) / 2, cyLat = (bminY + bmaxY) / 2;
+      if (cxLon < minLon || cxLon > maxLon || cyLat < minLat || cyLat > maxLat) continue;
+      const wPx = (bmaxX - bminX) * s, hPx = (bmaxY - bminY) * s;
+      if (wPx < 16 * atlasDpr || hPx < 8 * atlasDpr) continue;
+
+      const [px, py] = lonLatToPx(cxLon, cyLat);
+      const tw = octx.measureText(reg.name).width;
+      if (!tryPlaceLabel(px, py, tw + 2, regFontSize, 2, 1)) continue;
+
+      octx.fillStyle = 'rgba(7, 11, 17, 0.8)';
+      roundRect(octx, px - tw / 2 - 3, py - regFontSize / 2 - 1, tw + 6, regFontSize + 2, 2);
+      octx.fill();
+
+      octx.lineWidth = 2.6;
+      octx.strokeStyle = 'rgba(0, 0, 0, 0.95)';
+      octx.strokeText(reg.name, px, py);
+      octx.fillStyle = 'rgba(255, 228, 125, 0.96)';
+      octx.fillText(reg.name, px, py);
+    }
+  }
+
+  // 5. ФАКТУРНЫЕ ПИКСЕЛЬНЫЕ ФЛАЖКИ ПОЛЬЗОВАТЕЛЯ
+  if (flags.length > 0) {
+    for (let i = 0; i < flags.length; i++) {
+      const f = flags[i];
+      if (f.lon < minLon || f.lon > maxLon || f.lat < minLat || f.lat > maxLat) continue;
+      const [px, py] = lonLatToPx(f.lon, f.lat);
+      drawTexturedPixelFlag(px, py, f.name, now, i, f.createdAt);
+    }
+  }
+
+  octx.textAlign = 'left';
+  octx.textBaseline = 'top';
+}
+
+function roundRect(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r);
+  c.closePath();
+}
+
+// ---------- Ресайз ----------
+function resize() {
+  const rect = container.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  buildGlyphAtlas(dpr);
+
+  [canvas, overlay].forEach(c => {
+    c.width = Math.floor(rect.width * dpr);
+    c.height = Math.floor(rect.height * dpr);
+    c.style.width = rect.width + 'px';
+    c.style.height = rect.height + 'px';
+  });
+  cam.baseScale = (canvas.width / 360) * 0.9;
+  scheduleRender(false);
+}
+
+// ---------- Управление мышью ----------
+const mouse = { x: 0, y: 0, down: false, moved: false, startX: 0, startY: 0, camLon: 0, camLat: 0 };
+let placeMode = false;
+
+canvas.addEventListener('mousedown', e => {
+  mouse.down = true;
+  mouse.moved = false;
+  mouse.startX = e.clientX;
+  mouse.startY = e.clientY;
+  mouse.camLon = cam.lon;
+  mouse.camLat = cam.lat;
+  container.classList.add('dragging');
+});
+
+window.addEventListener('mousemove', e => {
+  const rect = canvas.getBoundingClientRect();
+  mouse.x = (e.clientX - rect.left) * (canvas.width / rect.width);
+  mouse.y = (e.clientY - rect.top) * (canvas.height / rect.height);
+
+  const [curLon, curLat] = pxToLonLat(mouse.x, mouse.y);
+  hud.innerHTML = `Lon: <b>${curLon.toFixed(2)}°</b>  Lat: <b>${curLat.toFixed(2)}°</b>  Zoom: <b>${cam.zoom.toFixed(1)}x</b>`;
+
+  if (mouse.down) {
+    const dx = e.clientX - mouse.startX;
+    const dy = e.clientY - mouse.startY;
+    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) mouse.moved = true;
+    const s = cam.baseScale * cam.zoom;
+    cam.lon = mouse.camLon - (dx * atlasDpr) / s;
+    cam.lat = Math.max(-85, Math.min(85, mouse.camLat + (dy * atlasDpr) / s));
+    scheduleRender(true);
+  }
+  if (placeMode) {
+    crosshair.style.display = 'block';
+    crosshair.style.left = (e.clientX - rect.left) + 'px';
+    crosshair.style.top = (e.clientY - rect.top) + 'px';
+  }
+});
+
+window.addEventListener('mouseup', e => {
+  if (mouse.down && !mouse.moved && placeMode) {
+    const rect = canvas.getBoundingClientRect();
+    const px = (e.clientX - rect.left) * (canvas.width / rect.width);
+    const py = (e.clientY - rect.top) * (canvas.height / rect.height);
+    const [lon, lat] = pxToLonLat(px, py);
+    addFlag(lon, lat);
+  }
+  mouse.down = false;
+  container.classList.remove('dragging');
+  scheduleRender(false);
+});
+
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const mx = (e.clientX - rect.left) * (canvas.width / rect.width);
+  const my = (e.clientY - rect.top) * (canvas.height / rect.height);
+  const [beforeLon, beforeLat] = pxToLonLat(mx, my);
+  const factor = e.deltaY < 0 ? 1.22 : 1 / 1.22;
+  cam.zoom = Math.max(0.5, Math.min(40, cam.zoom * factor));
+  const [afterLon, afterLat] = pxToLonLat(mx, my);
+  cam.lon += beforeLon - afterLon;
+  cam.lat += beforeLat - afterLat;
+  scheduleRender(true);
+}, { passive: false });
+
+// ---------- Флажки ----------
+function addFlag(lon, lat) {
+  const name = prompt('Название места:', 'Моё место');
+  if (!name) return;
+  flags.push({ lon, lat, name, id: Date.now(), createdAt: performance.now() });
+  saveFlags();
+  updateFlagsList();
+  scheduleRender(false);
+}
+function removeFlag(id) {
+  flags = flags.filter(f => f.id !== id);
+  saveFlags();
+  updateFlagsList();
+  scheduleRender(false);
+}
+function saveFlags() {
+  localStorage.setItem('ascii_map_flags', JSON.stringify(flags.map(({ createdAt, ...rest }) => rest)));
+}
+function updateFlagsList() {
+  const list = document.getElementById('flags-list');
+  document.getElementById('flags-count').textContent = flags.length;
+  if (flags.length === 0) {
+    list.innerHTML = '<div id="empty-flags">Пока пусто…</div>';
+    return;
+  }
+  list.innerHTML = '';
+  for (const f of flags) {
+    const div = document.createElement('div');
+    div.className = 'flag-item';
+    const span = document.createElement('span');
+    span.textContent = `🚩 ${f.name} (${f.lon.toFixed(1)}, ${f.lat.toFixed(1)})`;
+    span.title = span.textContent;
+    span.onclick = () => {
+      f.createdAt = performance.now();
+      cam.lon = f.lon;
+      cam.lat = f.lat;
+      cam.zoom = Math.max(cam.zoom, 4);
+      scheduleRender(false);
+    };
+    const btn = document.createElement('button');
+    btn.textContent = '✕';
+    btn.title = 'Удалить';
+    btn.onclick = (e) => { e.stopPropagation(); removeFlag(f.id); };
+    div.appendChild(span);
+    div.appendChild(btn);
+    list.appendChild(div);
+  }
+}
+
+// ---------- Кнопки ----------
+document.getElementById('btn-flag').onclick = function() {
+  placeMode = !placeMode;
+  this.classList.toggle('active', placeMode);
+  crosshair.style.display = placeMode ? 'block' : 'none';
+};
+document.getElementById('btn-zoom-in').onclick = () => { cam.zoom = Math.min(40, cam.zoom * 1.35); scheduleRender(false); };
+document.getElementById('btn-zoom-out').onclick = () => { cam.zoom = Math.max(0.5, cam.zoom / 1.35); scheduleRender(false); };
+document.getElementById('btn-reset').onclick = () => { cam.lon = 68; cam.lat = 47; cam.zoom = 4.5; scheduleRender(false); };
+
+// ---------- Инициализация ----------
+window.addEventListener('resize', resize);
+
+(async function init() {
+  resize();
+  try {
+    await loadData();
+    loadingEl.classList.add('hidden');
+    scheduleRender(false);
+  } catch (e) {
+    loadingEl.innerHTML = '⚠ Ошибка загрузки карты: ' + e.message;
+    console.error(e);
+  }
+  updateFlagsList();
+})();
+</script>
+</body>
+</html>
